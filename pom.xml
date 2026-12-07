@@ -20,7 +20,7 @@
 		<tomcat.version>10.1.62</tomcat.version>
 		<jackson-bom.version>2.21.9</jackson-bom.version>
 		<commons-lang3.version>3.18.0</commons-lang3.version>
-		<log4j2.version>2.25.5</log4j2.version>
+		<log4j2.version>2.25.6</log4j2.version>
 		<logback.version>1.5.38</logback.version>
 		<hibernate.version>6.6.59.Final</hibernate.version>
 		<lombok.version>1.18.48</lombok.version>
