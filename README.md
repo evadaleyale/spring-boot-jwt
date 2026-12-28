@@ -366,18 +366,24 @@ Defines a `SecurityFilterChain` bean (Spring Security 6): stateless sessions, CS
 
 ```java
 @Bean
-public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+public SecurityFilterChain filterChain(HttpSecurity http,
+    @Value("${spring.h2.console.enabled:false}") boolean h2ConsoleEnabled) throws Exception {
   http.csrf(csrf -> csrf.disable());
   http.sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
-  http.authorizeHttpRequests(auth -> auth
-      .requestMatchers("/users/signin", "/users/signup", "/users/refresh", "/users/logout").permitAll()
-      .requestMatchers("/h2-console/**").permitAll()
-      .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-      .anyRequest().authenticated());
+  http.authorizeHttpRequests(auth -> {
+    auth.requestMatchers(HttpMethod.POST, "/users/signin", "/users/signup", "/users/refresh", "/users/logout").permitAll();
+    auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+    if (h2ConsoleEnabled) {
+      auth.requestMatchers("/h2-console/**").permitAll();
+    }
+    auth.anyRequest().authenticated();
+  });
   http.exceptionHandling(ex -> ex.accessDeniedHandler((request, response, exn) ->
       response.sendError(HttpServletResponse.SC_FORBIDDEN, "Access denied")));
   http.addFilterBefore(new JwtTokenFilter(jwtTokenProvider), UsernamePasswordAuthenticationFilter.class);
-  http.headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()));
+  if (h2ConsoleEnabled) {
+    http.headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()));
+  }
   return http.build();
 }
 ```
@@ -386,23 +392,23 @@ public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
 
 ### Configuration
 
-For **production**, set the JWT secret via environment variables. The `secret-key` fallback exists only in `application-dev.yml`; under any other profile the application refuses to start unless `JWT_SECRET` is set. `dev` is still the default active profile (`application.yml`, also in the Docker image), so a production deployment must set `SPRING_PROFILES_ACTIVE` to a non-`dev` profile as well, otherwise it signs tokens with the public `secret-key`.
+For **production**, set the JWT secret via environment variables. The `secret-key` fallback exists only in `application-dev.yml`; under any other profile the application refuses to start unless `JWT_SECRET` is set to at least 32 bytes. `dev` is still the default active profile (`application.yml`, also in the Docker image), so a production deployment must set `SPRING_PROFILES_ACTIVE` to a non-`dev` profile as well, otherwise it signs tokens with the public `secret-key`.
 
 | Variable | Description | Default |
 |----------|--------------|---------|
-| `JWT_SECRET` | Secret key used to sign JWT tokens. Use a long, random value (e.g. 256+ bits). | `secret-key` in the `dev` profile; none (required) otherwise |
+| `JWT_SECRET` | Secret key used to sign JWT tokens. Use a long, random value; at least 32 bytes outside the `dev` profile (e.g. `openssl rand -base64 48`). | `secret-key` in the `dev` profile; none (required) otherwise |
 | `JWT_EXPIRE_MS` | Access token validity in milliseconds. Keep it short — an access token cannot be revoked before it expires. | `300000` (5 minutes) |
 | `JWT_REFRESH_EXPIRE_MS` | Refresh token validity in milliseconds. Determines how long a client can stay signed in without re-entering credentials. | `604800000` (7 days) |
 
 Example: `export JWT_SECRET=your-secure-random-secret` before running the application.
 
-**Production:** Disable or protect the H2 console and use a real database (e.g. MySQL). The in-memory H2 and open `/h2-console/**` are for development only.
+**Production:** Use a real database (e.g. MySQL). The demo users, in-memory H2 and open `/h2-console/**` exist only in the `dev` profile.
 
-**Profiles:** The default profile is `dev` (see `application-dev.yml` for H2 and server settings). For production, set `spring.profiles.active=prod` and configure `JWT_SECRET`, database URL, and disable H2 console as needed.
+**Profiles:** The default profile is `dev` (see `application-dev.yml` for H2 and server settings). For production, set `spring.profiles.active=prod` and configure `JWT_SECRET` and the database URL.
 
-**Quick start:** After running the app, two demo users exist (created idempotently on startup if missing): `admin` / `admin123456` and `client` / `client123456` (passwords meet validation `@Size(min = 8)`). With profile **`dev`**, the app uses in-memory H2 (see `application-dev.yml`); the schema is recreated on each restart. For MySQL, switch the datasource in `application-dev.yml` (or your prod profile). The H2 console is enabled only in that dev configuration.
+**Quick start:** With the `dev` profile, two demo users exist (created idempotently on startup if missing): `admin` / `admin123456` and `client` / `client123456` (passwords meet validation `@Size(min = 8)`). With profile **`dev`**, the app uses in-memory H2 (see `application-dev.yml`); the schema is recreated on each restart. For MySQL, switch the datasource in `application-dev.yml` (or your prod profile). The H2 console is enabled only in that dev configuration.
 
-**Docker:** Build and run with `docker build -t spring-boot-jwt .` then `docker run -p 8080:8080 spring-boot-jwt`. For production, pass `-e SPRING_PROFILES_ACTIVE=prod -e JWT_SECRET=your-secret`.
+**Docker:** Build and run with `docker build -t spring-boot-jwt .` then `docker run -p 8080:8080 spring-boot-jwt`. For production, pass `-e SPRING_PROFILES_ACTIVE=prod -e JWT_SECRET="$(openssl rand -base64 48)"`, and keep that value across restarts.
 
 ### Setup
 
@@ -463,7 +469,7 @@ $ curl -X POST 'http://localhost:8080/users/signin?username=admin&password=admin
 To **sign up** a new user (also returns a token pair):
 
 ```
-$ curl -X POST http://localhost:8080/users/signup -H "Content-Type: application/json" -d '{"username":"newuser","email":"new@example.com","password":"password8","appUserRoles":["ROLE_CLIENT"]}'
+$ curl -X POST http://localhost:8080/users/signup -H "Content-Type: application/json" -d '{"username":"newuser","email":"new@example.com","password":"password8"}'
 ```
 
 9. Add the access token as a Header parameter and make the initial GET request to `/users/me` again
