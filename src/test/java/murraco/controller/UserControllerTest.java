@@ -1,7 +1,9 @@
 package murraco.controller;
 
+import static org.hamcrest.Matchers.contains;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -190,7 +192,7 @@ class UserControllerTest {
   @Test
   void signup_returnsTokenPair() throws Exception {
     String body = """
-        {"username":"newuser","email":"newuser@example.com","password":"password12","appUserRoles":["ROLE_CLIENT"]}
+        {"username":"newuser","email":"newuser@example.com","password":"password12"}
         """;
     String response = mockMvc.perform(post("/users/signup")
             .contentType(MediaType.APPLICATION_JSON)
@@ -208,7 +210,7 @@ class UserControllerTest {
   @Test
   void signup_duplicateUsername_returns422() throws Exception {
     String body = """
-        {"username":"admin","email":"other@example.com","password":"password12","appUserRoles":["ROLE_CLIENT"]}
+        {"username":"admin","email":"other@example.com","password":"password12"}
         """;
     mockMvc.perform(post("/users/signup")
             .contentType(MediaType.APPLICATION_JSON)
@@ -220,6 +222,62 @@ class UserControllerTest {
   void me_withMalformedToken_returns401() throws Exception {
     mockMvc.perform(get("/users/me")
             .header("Authorization", "Bearer not-a-valid-jwt"))
+        .andExpect(status().isUnauthorized());
+  }
+
+  private String signup(String username, String extraFields) throws Exception {
+    String body = "{\"username\":\"%s\",\"email\":\"%s@example.com\",\"password\":\"password12\"%s}"
+        .formatted(username, username, extraFields);
+    String response = mockMvc.perform(post("/users/signup")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(body))
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getContentAsString();
+    return objectMapper.readTree(response).get("accessToken").asText();
+  }
+
+  @Test
+  void signup_ignoresRolesInTheRequest() throws Exception {
+    String accessToken = signup("mallory", ",\"appUserRoles\":[\"ROLE_ADMIN\"]");
+
+    mockMvc.perform(get("/users/me")
+            .header("Authorization", "Bearer " + accessToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.appUserRoles", contains("ROLE_CLIENT")));
+
+    mockMvc.perform(get("/users/admin")
+            .header("Authorization", "Bearer " + accessToken))
+        .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void publicPaths_arePublicForPostOnly() throws Exception {
+    mockMvc.perform(get("/users/signup"))
+        .andExpect(status().isForbidden());
+
+    mockMvc.perform(delete("/users/signup"))
+        .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void signin_withGetAndAdminToken_reachesUserLookup() throws Exception {
+    mockMvc.perform(get("/users/signin")
+            .header("Authorization", "Bearer " + signin().get("accessToken").asText()))
+        .andExpect(status().isNotFound());
+  }
+
+  @Test
+  void me_withTokenOfDeletedUser_returns401() throws Exception {
+    String goner = signup("goner", "");
+
+    mockMvc.perform(delete("/users/goner")
+            .header("Authorization", "Bearer " + signin().get("accessToken").asText()))
+        .andExpect(status().isOk());
+
+    mockMvc.perform(get("/users/me")
+            .header("Authorization", "Bearer " + goner))
         .andExpect(status().isUnauthorized());
   }
 }

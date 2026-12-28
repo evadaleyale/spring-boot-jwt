@@ -15,10 +15,13 @@ import javax.crypto.SecretKey;
 import lombok.RequiredArgsConstructor;
 import murraco.model.AppUserRole;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Component;
 
 import io.jsonwebtoken.Claims;
@@ -33,13 +36,16 @@ import org.slf4j.LoggerFactory;
 @RequiredArgsConstructor
 public class JwtTokenProvider {
 
-  @Value("${security.jwt.token.secret-key:secret-key}")
+  private static final int MIN_SECRET_BYTES = 32;
+
+  @Value("${security.jwt.token.secret-key}")
   private String secretKey;
 
   @Value("${security.jwt.token.expire-length:3600000}")
   private long validityInMilliseconds = 3600000;
 
   private final MyUserDetails myUserDetails;
+  private final Environment environment;
 
   private static final Logger log = LoggerFactory.getLogger(JwtTokenProvider.class);
 
@@ -47,8 +53,16 @@ public class JwtTokenProvider {
 
   @PostConstruct
   protected void init() {
+    if (secretKey == null || secretKey.isBlank()) {
+      throw new IllegalStateException("JWT signing secret is missing or blank; configure JWT_SECRET before starting the application");
+    }
+    byte[] secret = secretKey.getBytes(StandardCharsets.UTF_8);
+    if (secret.length < MIN_SECRET_BYTES && !environment.acceptsProfiles(Profiles.of("dev"))) {
+      throw new IllegalStateException("JWT signing secret is " + secret.length + " bytes long, and at least "
+          + MIN_SECRET_BYTES + " are required outside the dev profile; set JWT_SECRET to a longer random value");
+    }
     try {
-      byte[] keyBytes = MessageDigest.getInstance("SHA-256").digest(secretKey.getBytes(StandardCharsets.UTF_8));
+      byte[] keyBytes = MessageDigest.getInstance("SHA-256").digest(secret);
       signingKey = Keys.hmacShaKeyFor(keyBytes);
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException("SHA-256 not available", e);
@@ -74,8 +88,13 @@ public class JwtTokenProvider {
   }
 
   public Authentication getAuthentication(String token) {
-    UserDetails userDetails = myUserDetails.loadUserByUsername(getUsername(token));
-    return new UsernamePasswordAuthenticationToken(userDetails, "", userDetails.getAuthorities());
+    try {
+      UserDetails userDetails = myUserDetails.loadUserByUsername(getUsername(token));
+      return new UsernamePasswordAuthenticationToken(userDetails, "", userDetails.getAuthorities());
+    } catch (UsernameNotFoundException e) {
+      // The token outlived its user: the account was deleted before the token expired.
+      throw new CustomException("Expired or invalid JWT token", HttpStatus.UNAUTHORIZED);
+    }
   }
 
   public String getUsername(String token) {
